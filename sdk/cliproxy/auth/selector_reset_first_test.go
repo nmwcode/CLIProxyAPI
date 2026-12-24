@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"context"
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -112,5 +114,34 @@ func testResetFirstSilentCredential(t *testing.T, resetIn time.Duration) {
 			t.Fatalf("pick %d = %v, %v; want %s", i, got, err, want)
 		}
 		manager.MarkResult(WithSkipPersist(t.Context()), Result{AuthID: got.ID, Provider: "claude", Model: model, Success: true, CompletedResponse: true})
+	}
+}
+
+// Prompt caches are per account, so a running conversation must not follow a
+// sooner reset; only new conversations do.
+func TestResetFirstKeepsConversationOnItsAccount(t *testing.T) {
+	const day = 24 * time.Hour
+	selector := NewSessionAffinitySelector(&ResetFirstSelector{})
+	defer selector.Stop()
+	first := resetFirstTestAuth("a", "claude", 2*day)
+	later := resetFirstTestAuth("b", "claude", 4*day)
+	pick := func(session string, auths ...*Auth) string {
+		t.Helper()
+		opts := cliproxyexecutor.Options{Headers: http.Header{"X-Session-Id": []string{session}}}
+		auth, err := selector.Pick(context.Background(), "claude", "reset-first-affinity", opts, auths)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return auth.ID
+	}
+	if got := pick("one", first, later); got != "a" {
+		t.Fatalf("first pick = %s, want a", got)
+	}
+	sooner := resetFirstTestAuth("b", "claude", day)
+	if got := pick("one", first, sooner); got != "a" {
+		t.Fatalf("running conversation moved to %s", got)
+	}
+	if got := pick("two", first, sooner); got != "b" {
+		t.Fatalf("new conversation = %s, want b", got)
 	}
 }
