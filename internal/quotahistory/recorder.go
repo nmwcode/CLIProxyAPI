@@ -132,6 +132,9 @@ func (r *Recorder) record(auths []*coreauth.Auth, now time.Time) error {
 		}
 		observedAt := auth.Quota.ObservedAt.Unix()
 		windows := coreauth.QuotaWindows(auth.Provider, auth.Quota)
+		if fable, ok := coreauth.FableQuotaWindow(auth.Provider, auth.Quota); ok {
+			windows = append(windows, fable)
+		}
 		if len(windows) == 0 || auth.Quota.ObservedAt.IsZero() {
 			continue
 		}

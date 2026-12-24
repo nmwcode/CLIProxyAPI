@@ -23,18 +23,10 @@ func QuotaWindows(provider string, quota QuotaState) []QuotaWindow {
 	var windows []QuotaWindow
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "claude":
-		for _, window := range []QuotaWindow{
-			{Name: "5h", Length: 5 * time.Hour},
-			{Name: "7d", Length: 7 * 24 * time.Hour},
-		} {
-			used, okUsed := quotaSignalFloat(quota, claudeUnifiedWindowHeader(window.Name, "Utilization"))
-			reset, okReset := quotaSignalFloat(quota, claudeUnifiedWindowHeader(window.Name, "Reset"))
-			if !okUsed || !okReset || reset <= 0 {
-				continue
+		for _, name := range []string{"5h", "7d"} {
+			if window, ok := claudeQuotaWindow(name, quota); ok {
+				windows = append(windows, window)
 			}
-			window.UsedPercent = used * 100
-			window.ResetAt = time.Unix(int64(reset), 0)
-			windows = append(windows, window)
 		}
 	case "codex":
 		for _, name := range []string{"Primary", "Secondary"} {
@@ -65,6 +57,28 @@ func QuotaWindows(provider string, quota QuotaState) []QuotaWindow {
 		}
 	}
 	return windows
+}
+
+// FableQuotaWindow decodes the weekly window that Claude meters separately for
+// Fable. It is not credential-level, so QuotaWindows and routing leave it out.
+func FableQuotaWindow(provider string, quota QuotaState) (QuotaWindow, bool) {
+	if !strings.EqualFold(strings.TrimSpace(provider), "claude") {
+		return QuotaWindow{}, false
+	}
+	return claudeQuotaWindow("7d_oi", quota)
+}
+
+func claudeQuotaWindow(name string, quota QuotaState) (QuotaWindow, bool) {
+	used, okUsed := quotaSignalFloat(quota, claudeUnifiedWindowHeader(name, "Utilization"))
+	reset, okReset := quotaSignalFloat(quota, claudeUnifiedWindowHeader(name, "Reset"))
+	if !okUsed || !okReset || reset <= 0 {
+		return QuotaWindow{}, false
+	}
+	length := 7 * 24 * time.Hour
+	if name == "5h" {
+		length = 5 * time.Hour
+	}
+	return QuotaWindow{Name: name, Length: length, UsedPercent: used * 100, ResetAt: time.Unix(int64(reset), 0)}, true
 }
 
 func quotaWindowName(length time.Duration) string {

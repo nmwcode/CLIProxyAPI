@@ -86,3 +86,21 @@ func TestRecorderKeepsHistoryAcrossRestarts(t *testing.T) {
 		t.Fatalf("samples after pruning = %d, want 2", got)
 	}
 }
+
+func TestRecorderStoresFableWindow(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	recorder := &Recorder{}
+	if err := recorder.open(t.TempDir(), now); err != nil {
+		t.Fatal(err)
+	}
+	auth := claudeAuth("0.25", now)
+	auth.Quota.Signals["Anthropic-Ratelimit-Unified-7d_oi-Utilization"] = "0.4"
+	auth.Quota.Signals["Anthropic-Ratelimit-Unified-7d_oi-Reset"] = strconv.FormatInt(now.Add(72*time.Hour).Unix(), 10)
+	if err := recorder.record([]*coreauth.Auth{auth}, now); err != nil {
+		t.Fatal(err)
+	}
+	windows := recorder.Since(time.Time{})[0].Windows
+	if len(windows) != 2 || windows[1].Name != "7d_oi" || windows[1].UsedPercent != 40 || windows[1].LengthSeconds != 7*24*3600 {
+		t.Fatalf("windows = %+v", windows)
+	}
+}
