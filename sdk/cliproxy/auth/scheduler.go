@@ -22,6 +22,7 @@ const (
 	schedulerStrategyRoundRobin         schedulerStrategy = 1
 	schedulerStrategyFillFirst          schedulerStrategy = 2
 	schedulerStrategyWeightedRoundRobin schedulerStrategy = 3
+	schedulerStrategyResetFirst         schedulerStrategy = 4
 )
 
 // scheduledState describes how an auth currently participates in a model shard.
@@ -176,6 +177,8 @@ func selectorStrategy(selector Selector) schedulerStrategy {
 		return schedulerStrategyFillFirst
 	case *WeightedRoundRobinSelector:
 		return schedulerStrategyWeightedRoundRobin
+	case *ResetFirstSelector:
+		return schedulerStrategyResetFirst
 	case nil, *RoundRobinSelector:
 		return schedulerStrategyRoundRobin
 	default:
@@ -526,7 +529,15 @@ func (s *authScheduler) pickSingleWithStrategy(ctx context.Context, provider, mo
 		route := namespace + ":" + canonicalModelLookupKey(weightedSelectorStateModel(ctx, model))
 		return s.pickWeightedPoolLocked(route, priority, transportClass, entries, accountingPredicate, pinnedAuthID, nonWebsocketOnly)
 	}
-	if picked := shard.pickReadyLocked(preferWebsocket, strategy, predicate); picked != nil {
+	pickPredicate := predicate
+	if strategy == schedulerStrategyResetFirst {
+		now := time.Now()
+		shard.promoteExpiredLocked(now)
+		if priority, ready := shard.highestReadyPriorityLocked(preferWebsocket, predicate); ready {
+			pickPredicate = s.resetFirstPredicateLocked([]*modelScheduler{shard}, preferWebsocket, priority, predicate, now)
+		}
+	}
+	if picked := shard.pickReadyLocked(preferWebsocket, strategy, pickPredicate); picked != nil {
 		return picked, nil
 	}
 	return nil, wrapImageGenerationNoCandidateError(shard.unavailableErrorLocked(provider, model, predicate), eligibility, tried, func() bool {
@@ -691,6 +702,9 @@ func (s *authScheduler) pickMixedWithStrategy(ctx context.Context, providers []s
 		return picked, s.authProviders[picked.ID], nil
 	}
 
+	if strategy == schedulerStrategyResetFirst {
+		predicate = s.resetFirstPredicateLocked(candidateShards, false, bestPriority, predicate, now)
+	}
 	weights := make([]int, len(normalized))
 	for i, shard := range candidateShards {
 		if shard != nil {
